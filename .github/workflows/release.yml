@@ -1,5 +1,9 @@
 name: Publish NuGet package
 
+permissions:
+  id-token: write
+  contents: read
+
 on:
   push:
     tags:
@@ -61,6 +65,12 @@ jobs:
       - name: Pack version ${{ env.PACKAGE_VERSION }}
         run: dotnet pack -c Release /p:Version=${PACKAGE_VERSION} --no-restore --output .
 
+      - name: NuGet login
+        uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+
       - name: Push version ${{ env.PACKAGE_VERSION }}
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.pushEnabled }}
-        run: dotnet nuget push OldBit.Beep.${PACKAGE_VERSION}.nupkg --source https://api.nuget.org/v3/index.json --api-key ${{ secrets.NUGET_KEY }}
+        run: dotnet nuget push OldBit.Beep.${PACKAGE_VERSION}.nupkg --source https://api.nuget.org/v3/index.json --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
