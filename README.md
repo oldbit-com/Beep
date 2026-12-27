@@ -63,6 +63,9 @@ await audioPlayer.EnqueueAsync(new byte[] { 0.5f, 0.5f, 0.5f, 0.5f });
 audioPlayer.Stop();
 ```
 
+The data is not copied, so do not modify the array until it has been played. When reusing arrays, up to
+`BufferQueueSize` + 1 of them can be in use by the player at the same time.
+
 `EnqueueAsync` method takes an array of audio bytes. The format is one of the following:
 
 | Format                     | Description        | Size                    |

@@ -13,7 +13,7 @@ public class AudioPlayer : IDisposable
 {
     private readonly IAudioPlayer _audioPlayer;
     private readonly VolumeFilter _volumeFilter;
-    private readonly PcmDataReaderPool _pcmDataReaderPool;
+    private readonly AudioFormat _audioFormat;
     private bool _isStarted;
 
     /// <summary>
@@ -31,40 +31,14 @@ public class AudioPlayer : IDisposable
     /// <exception cref="PlatformNotSupportedException">Thrown when the current platform is not supported. </exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when arguments are not valid.</exception>
     public AudioPlayer(AudioFormat audioFormat, int sampleRate = 44100, int channelCount = 2, PlayerOptions? playerOptions = null)
+        : this(CreatePlatformPlayer(sampleRate, channelCount, playerOptions), audioFormat)
     {
-        playerOptions?.ThrowIfNotValid();
-        playerOptions ??= PlayerOptions.Default;
+    }
 
+    internal AudioPlayer(IAudioPlayer audioPlayer, AudioFormat audioFormat)
+    {
+        _audioFormat = audioFormat;
         _volumeFilter = new VolumeFilter(50);
-        _pcmDataReaderPool = new PcmDataReaderPool(playerOptions.BufferQueueSize, audioFormat, _volumeFilter);
-
-        IAudioPlayer audioPlayer;
-
-        if (playerOptions.UseSilentAudioPlayer)
-        {
-            audioPlayer = new SilentAudioPlayer();
-        }
-        else if (OperatingSystem.IsMacOS())
-        {
-            audioPlayer = new AudioQueuePlayer(sampleRate, channelCount, playerOptions);
-        }
-        else if (OperatingSystem.IsWindows())
-        {
-            audioPlayer = new CoreAudioPlayer(sampleRate, channelCount, playerOptions);
-        }
-        else if (OperatingSystem.IsLinux())
-        {
-            audioPlayer = new AlsaPlayer(sampleRate, channelCount, playerOptions);
-        }
-        else
-        {
-            if (playerOptions.ThrowOnUnsupportedPlatform)
-            {
-                throw new PlatformNotSupportedException($"The {Environment.OSVersion.VersionString} platform is not supported.");
-            }
-
-            audioPlayer = new SilentAudioPlayer();
-        }
 
         _audioPlayer = audioPlayer;
         _audioPlayer.OnError += (sender, args) => { OnError?.Invoke(sender, args); };
@@ -99,9 +73,13 @@ public class AudioPlayer : IDisposable
     /// <param name="data">The audio data to enqueue.</param>
     /// <param name="count">The number of bytes to play. If set to -1, it means all.</param>
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+    /// <remarks>
+    /// The data is not copied, so the array must not be modified until it has been played. When reusing arrays,
+    /// up to <see cref="PlayerOptions.BufferQueueSize"/> + 1 of them can be in use by the player at the same time.
+    /// </remarks>
     public async Task EnqueueAsync(byte[] data, int count = -1, CancellationToken cancellationToken = default)
     {
-        var reader = _pcmDataReaderPool.GetReader(data, count);
+        var reader = CreateReader(data, count);
 
         await _audioPlayer.EnqueueAsync(reader, cancellationToken);
     }
@@ -114,11 +92,62 @@ public class AudioPlayer : IDisposable
     /// <returns>
     /// true if the audio data was successfully enqueued; otherwise, false.
     /// </returns>
+    /// <remarks>
+    /// The data is not copied, so the array must not be modified until it has been played. When reusing arrays,
+    /// up to <see cref="PlayerOptions.BufferQueueSize"/> + 1 of them can be in use by the player at the same time.
+    /// An array that was not enqueued can be reused straight away.
+    /// </remarks>
     public bool TryEnqueue(byte[] data, int count = -1)
     {
-        var reader = _pcmDataReaderPool.GetReader(data, count);
+        var reader = CreateReader(data, count);
 
         return _audioPlayer.TryEnqueue(reader);
+    }
+
+    private static IAudioPlayer CreatePlatformPlayer(int sampleRate, int channelCount, PlayerOptions? playerOptions)
+    {
+        playerOptions?.ThrowIfNotValid();
+        playerOptions ??= PlayerOptions.Default;
+
+        IAudioPlayer audioPlayer;
+
+        if (playerOptions.UseSilentAudioPlayer)
+        {
+            audioPlayer = new SilentAudioPlayer();
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            audioPlayer = new AudioQueuePlayer(sampleRate, channelCount, playerOptions);
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            audioPlayer = new CoreAudioPlayer(sampleRate, channelCount, playerOptions);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            audioPlayer = new AlsaPlayer(sampleRate, channelCount, playerOptions);
+        }
+        else
+        {
+            if (playerOptions.ThrowOnUnsupportedPlatform)
+            {
+                throw new PlatformNotSupportedException($"The {Environment.OSVersion.VersionString} platform is not supported.");
+            }
+
+            audioPlayer = new SilentAudioPlayer();
+        }
+
+        return audioPlayer;
+    }
+
+    // Readers are not reused. The player may still be reading the previous ones, and changing a queued reader
+    // would replace or empty the data waiting to be played.
+    private PcmDataReader CreateReader(byte[] data, int count)
+    {
+        var reader = new PcmDataReader(_audioFormat, _volumeFilter);
+        reader.SetData(data, count);
+
+        return reader;
     }
 
     /// <summary>
